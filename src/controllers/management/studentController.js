@@ -4,7 +4,6 @@ const Student = require("../../models/Student");
 const User = require("../../models/User");
 const Grade = require("../../models/Grade");
 const Section = require("../../models/Section");
-const ApiFeatures = require("../../utils/apiFeatures");
 const sendEmail = require("../../utils/sendEmail");
 const { ROLES, APPROVAL_STATUS } = require("../../utils/constants");
 const { buildStudentImportTemplate, parseStudentImportFile } = require("../../utils/studentExcel");
@@ -26,19 +25,42 @@ function pickGuardian(body) {
   return guardian;
 }
 
-// @desc    List students (search, filter by grade/section/status, paginate)
+// @desc    List students (search by name/admission/roll number, filter by grade/section/status, paginate)
 // @route   GET /api/management/students
 const getStudents = asyncHandler(async (req, res) => {
-  let query = Student.find().populate(populate);
-  const features = new ApiFeatures(query, req.query).filter().sort().paginate();
-  const [data, total] = await Promise.all([features.query, Student.countDocuments()]);
+  const { search, page: pageParam, limit: limitParam, sort, fields, ...filterParams } = req.query;
+
+  // Name/email live on the linked User doc, not Student, so a plain Mongo filter on
+  // Student can't reach them — resolve matching users first, then fold their ids in.
+  const baseFilter = { ...filterParams };
+  if (search) {
+    const regex = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    const matchingUserIds = await User.find({ role: ROLES.STUDENT, name: regex }).distinct("_id");
+    baseFilter.$or = [
+      { admissionNumber: regex },
+      { rollNumber: regex },
+      { user: { $in: matchingUserIds } },
+    ];
+  }
+
+  const page = Math.max(parseInt(pageParam, 10) || 1, 1);
+  const limit = Math.min(parseInt(limitParam, 10) || 20, 100);
+
+  const [data, total] = await Promise.all([
+    Student.find(baseFilter)
+      .populate(populate)
+      .sort(sort ? sort.split(",").join(" ") : "-createdAt")
+      .skip((page - 1) * limit)
+      .limit(limit),
+    Student.countDocuments(baseFilter),
+  ]);
 
   res.json({
     success: true,
     count: data.length,
     total,
-    page: features.pagination.page,
-    pages: Math.ceil(total / features.pagination.limit),
+    page,
+    pages: Math.ceil(total / limit),
     data,
   });
 });

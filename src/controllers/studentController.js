@@ -104,6 +104,11 @@ const getDashboard = asyncHandler(async (req, res) => {
   const pendingAssignments = assignments.filter((a) => !mySubmittedAssignmentIds.has(a._id.toString()));
 
   const totalDue = fees.reduce((sum, f) => sum + (f.amountDue - f.amountPaid), 0);
+  const feeRecords = fees.map((f) => {
+    const obj = f.toObject();
+    obj.breakdown = f.getBreakdown();
+    return obj;
+  });
 
   res.json({
     success: true,
@@ -111,7 +116,7 @@ const getDashboard = asyncHandler(async (req, res) => {
       attendancePercentage,
       upcomingExams,
       pendingAssignments,
-      feeStatus: { totalOutstanding: totalDue, records: fees },
+      feeStatus: { totalOutstanding: totalDue, records: feeRecords },
       notices,
       timetable,
     },

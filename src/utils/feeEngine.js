@@ -78,7 +78,7 @@ async function applyLateFees(referenceDate = new Date()) {
 
     if (changed) {
       fee.recomputeAmountDue();
-      fee.status = fee.amountPaid > 0 ? "partial" : "overdue";
+      fee.recomputeStatus();
       await fee.save();
     }
   }
@@ -118,6 +118,9 @@ async function addAdditionalFee({ label, amount, gradeId, sectionId, studentId, 
 
     fee.additionalFees.push({ label, amount, addedBy });
     fee.recomputeAmountDue();
+    // A newly added charge can push an already-"paid" invoice back into partial/pending —
+    // this is exactly what makes the student show up as owing money for the new fee.
+    fee.recomputeStatus();
     await fee.save();
     affected += 1;
   }

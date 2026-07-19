@@ -42,4 +42,39 @@ feeSchema.methods.recomputeAmountDue = function recomputeAmountDue() {
   this.amountDue = this.baseAmount + this.lateFee + additionalTotal;
 };
 
+// Re-derives status from amountPaid vs amountDue. Call this any time either changes —
+// e.g. a new charge (late fee, additional fee) is added to an invoice that was already
+// marked paid, it must fall back to partial/pending rather than keep showing "paid".
+feeSchema.methods.recomputeStatus = function recomputeStatus() {
+  if (this.amountPaid >= this.amountDue && this.amountDue > 0) {
+    this.status = "paid";
+  } else if (this.amountPaid > 0) {
+    this.status = "partial";
+  } else {
+    this.status = this.lateFeeStage > 0 ? "overdue" : "pending";
+  }
+};
+
+// Breaks the invoice into its individual charges (base monthly fee, late fee, each
+// additional fee) and allocates amountPaid across them in order, so it's clear exactly
+// which charges are still unpaid rather than just a single lump total.
+feeSchema.methods.getBreakdown = function getBreakdown() {
+  const items = [{ label: "Monthly Fee", amount: this.baseAmount }];
+  if (this.lateFee > 0) items.push({ label: "Late Fee", amount: this.lateFee });
+  this.additionalFees.forEach((f) => items.push({ label: f.label, amount: f.amount }));
+
+  let remaining = this.amountPaid;
+  return items.map((item) => {
+    const paidAmount = Math.max(0, Math.min(item.amount, remaining));
+    remaining -= paidAmount;
+    return {
+      label: item.label,
+      amount: item.amount,
+      paidAmount,
+      unpaidAmount: item.amount - paidAmount,
+      isPaid: paidAmount >= item.amount,
+    };
+  });
+};
+
 module.exports = mongoose.model("Fee", feeSchema);

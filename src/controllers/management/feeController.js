@@ -13,6 +13,14 @@ const populate = [
   },
 ];
 
+// Attaches the per-item paid/unpaid breakdown so the UI can show exactly which
+// charges (monthly fee, late fee, each additional fee) are still owed.
+function withBreakdown(fee) {
+  const obj = fee.toObject();
+  obj.breakdown = fee.getBreakdown();
+  return obj;
+}
+
 // @desc    List fee invoices — search by student name/admission number, filter by month/status
 // @route   GET /api/management/fees
 const getFees = asyncHandler(async (req, res) => {
@@ -33,7 +41,7 @@ const getFees = asyncHandler(async (req, res) => {
     );
   }
 
-  res.json({ success: true, count: fees.length, data: fees });
+  res.json({ success: true, count: fees.length, data: fees.map(withBreakdown) });
 });
 
 // @desc    Get a single fee invoice
@@ -44,7 +52,7 @@ const getFee = asyncHandler(async (req, res) => {
     res.status(404);
     throw new Error("Fee record not found");
   }
-  res.json({ success: true, data: fee });
+  res.json({ success: true, data: withBreakdown(fee) });
 });
 
 // @desc    Generate this month's (or a specified month's) fee invoices for every active student
@@ -100,15 +108,10 @@ const recordPayment = asyncHandler(async (req, res) => {
   fee.amountPaid += Number(amountPaid) || 0;
   fee.paymentMethod = paymentMethod || fee.paymentMethod;
   fee.paidDate = new Date();
-
-  if (fee.amountPaid >= fee.amountDue) {
-    fee.status = "paid";
-  } else if (fee.amountPaid > 0) {
-    fee.status = "partial";
-  }
+  fee.recomputeStatus();
 
   await fee.save();
-  res.json({ success: true, data: fee });
+  res.json({ success: true, data: withBreakdown(fee) });
 });
 
 // @desc    Mark a fee invoice fully paid in one step (search result "mark as paid" action)
@@ -124,7 +127,7 @@ const markPaid = asyncHandler(async (req, res) => {
   fee.paidDate = new Date();
   if (req.body.paymentMethod) fee.paymentMethod = req.body.paymentMethod;
   await fee.save();
-  res.json({ success: true, data: fee });
+  res.json({ success: true, data: withBreakdown(fee) });
 });
 
 // @desc    Update a fee record's fields
@@ -137,8 +140,9 @@ const updateFee = asyncHandler(async (req, res) => {
   }
   Object.assign(fee, req.body);
   fee.recomputeAmountDue();
+  fee.recomputeStatus();
   await fee.save();
-  res.json({ success: true, data: fee });
+  res.json({ success: true, data: withBreakdown(fee) });
 });
 
 // @desc    Delete a fee record
