@@ -2,6 +2,7 @@ const asyncHandler = require("express-async-handler");
 const User = require("../../models/User");
 const Student = require("../../models/Student");
 const Teacher = require("../../models/Teacher");
+const Parent = require("../../models/Parent");
 const sendEmail = require("../../utils/sendEmail");
 const { APPROVAL_STATUS } = require("../../utils/constants");
 
@@ -21,6 +22,14 @@ const getRegistrations = asyncHandler(async (req, res) => {
         ]);
       } else if (user.role === "teacher") {
         obj.profile = await Teacher.findOne({ user: user._id });
+      } else if (user.role === "parent") {
+        obj.profile = await Parent.findOne({ user: user._id }).populate({
+          path: "children",
+          populate: [
+            { path: "user", select: "name" },
+            { path: "grade", select: "name" },
+          ],
+        });
       }
       return obj;
     })

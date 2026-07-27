@@ -13,6 +13,11 @@ const studentSchema = new mongoose.Schema(
     address: { type: String, trim: true },
     admissionDate: { type: Date, default: Date.now },
 
+    // Shared secret a parent enters (alongside this student's GR #) to link a parent
+    // account to this student — see server/src/utils/secretKey.js. Hidden by default;
+    // Management explicitly selects it to hand out to parents.
+    secretKey: { type: String, unique: true, sparse: true, select: false, trim: true },
+
     // No separate parent accounts — guardian details live directly on the student record.
     guardian: {
       name: { type: String, trim: true },

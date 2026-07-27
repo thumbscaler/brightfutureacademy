@@ -13,6 +13,7 @@ const publicRoutes = require("./routes/publicRoutes");
 const managementRoutes = require("./routes/managementRoutes");
 const teacherRoutes = require("./routes/teacherRoutes");
 const studentRoutes = require("./routes/studentRoutes");
+const parentRoutes = require("./routes/parentRoutes");
 
 const app = express();
 
@@ -43,6 +44,7 @@ app.use("/api/public", publicRoutes);
 app.use("/api/management", managementRoutes);
 app.use("/api/teacher", teacherRoutes);
 app.use("/api/student", studentRoutes);
+app.use("/api/parent", parentRoutes);
 
 app.use(notFound);
 app.use(errorHandler);

@@ -2,12 +2,13 @@ const ROLES = Object.freeze({
   MANAGEMENT: "management",
   TEACHER: "teacher",
   STUDENT: "student",
+  PARENT: "parent",
 });
 
 const ROLE_VALUES = Object.values(ROLES);
 
 // Roles that can self-register (and therefore need Management approval before they can log in).
-const SELF_REGISTERABLE_ROLES = [ROLES.STUDENT, ROLES.TEACHER];
+const SELF_REGISTERABLE_ROLES = [ROLES.STUDENT, ROLES.TEACHER, ROLES.PARENT];
 
 const APPROVAL_STATUS = Object.freeze({
   PENDING: "pending",

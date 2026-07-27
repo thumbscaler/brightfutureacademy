@@ -1,9 +1,12 @@
 const asyncHandler = require("express-async-handler");
+const crypto = require("crypto");
 const User = require("../models/User");
 const Student = require("../models/Student");
 const Teacher = require("../models/Teacher");
+const Parent = require("../models/Parent");
 const { ROLES, SELF_REGISTERABLE_ROLES, APPROVAL_STATUS } = require("../utils/constants");
 const sendEmail = require("../utils/sendEmail");
+const { generateUniqueSecretKey } = require("../utils/secretKey");
 const {
   generateAccessToken,
   generateRefreshToken,
@@ -19,9 +22,11 @@ async function createRoleProfile(user, extra = {}) {
   switch (user.role) {
     case ROLES.STUDENT: {
       const admissionNumber = `STU-${Date.now().toString().slice(-8)}`;
+      const secretKey = await generateUniqueSecretKey();
       await Student.create({
         user: user._id,
         admissionNumber,
+        secretKey,
         grade: extra.gradeId || undefined,
         section: extra.sectionId || undefined,
       });
@@ -32,9 +37,36 @@ async function createRoleProfile(user, extra = {}) {
       await Teacher.create({ user: user._id, employeeId });
       break;
     }
+    case ROLES.PARENT: {
+      await Parent.create({ user: user._id, children: [extra.studentId] });
+      break;
+    }
     default:
       break;
   }
+}
+
+// Confirms the caller actually knows the secret key issued for the given student (handed
+// out by school Management, alongside their GR #/admission number), before any account
+// is linked to that student's records. Used both at parent self-registration and when an
+// already-approved parent links an additional child.
+async function findVerifiedChild(res, admissionNumber, secretKey) {
+  if (!admissionNumber || !secretKey) {
+    res.status(400);
+    throw new Error("Please enter the student's GR # and secret key");
+  }
+
+  const student = await Student.findOne({ admissionNumber: admissionNumber.trim() }).select("+secretKey");
+  const keyMatches = student && student.secretKey === secretKey.trim();
+
+  if (!keyMatches) {
+    res.status(400);
+    throw new Error(
+      "That GR # and secret key don't match our records. Please double-check them or ask the school office for help."
+    );
+  }
+
+  return student;
 }
 
 // @desc    Register a new student/teacher account. Self-registered accounts start
@@ -43,7 +75,7 @@ async function createRoleProfile(user, extra = {}) {
 // @route   POST /api/auth/register
 // @access  Public
 const register = asyncHandler(async (req, res) => {
-  const { name, email, password, role, phone, gradeId, sectionId } = req.body;
+  const { name, email, password, role, phone, gradeId, sectionId, admissionNumber, secretKey } = req.body;
 
   if (!name || !email || !password || !role) {
     res.status(400);
@@ -58,6 +90,11 @@ const register = asyncHandler(async (req, res) => {
   if (role === ROLES.STUDENT && (!gradeId || !sectionId)) {
     res.status(400);
     throw new Error("Grade and section are required for student registration");
+  }
+
+  let verifiedChild;
+  if (role === ROLES.PARENT) {
+    verifiedChild = await findVerifiedChild(res, admissionNumber, secretKey);
   }
 
   const existing = await User.findOne({ email: email.toLowerCase() });
@@ -79,7 +116,7 @@ const register = asyncHandler(async (req, res) => {
     emailVerificationExpires: Date.now() + 24 * 60 * 60 * 1000,
   });
 
-  await createRoleProfile(user, { gradeId, sectionId });
+  await createRoleProfile(user, { gradeId, sectionId, studentId: verifiedChild?._id });
 
   const verifyUrl = `${process.env.CLIENT_URL}/verify-email/${rawToken}`;
   await sendEmail({
@@ -138,15 +175,73 @@ const login = asyncHandler(async (req, res) => {
   res.json({
     success: true,
     accessToken,
+    // Web ignores this (it relies on the httpOnly cookie above); the mobile app has no
+    // cookie jar across app restarts, so it stores this itself (e.g. SecureStore) and
+    // sends it back explicitly to /auth/refresh.
+    refreshToken,
     user: user.toSafeObject(),
   });
 });
 
-// @desc    Refresh access token using httpOnly refresh cookie
+// @desc    Passwordless parent login used by the mobile app only: verifies a student's
+//          GR # + secret key and logs straight into the parent account already linked to
+//          that child, or creates one on the fly if this is the first time — no email,
+//          no password, no Management approval wait. (The web Parent Portal keeps the
+//          separate email/password register + approve + login flow.)
+// @route   POST /api/auth/parent-login
+// @access  Public
+const parentDirectLogin = asyncHandler(async (req, res) => {
+  const { admissionNumber, secretKey } = req.body;
+  const student = await findVerifiedChild(res, admissionNumber, secretKey);
+
+  // A student can legitimately have more than one linked Parent doc (e.g. a parent who
+  // registered separately on the web portal, plus one created here). Pick deterministically
+  // — the oldest — so repeated mobile logins with the same GR#+key always land in the same
+  // account instead of an unpredictable one.
+  let parent = await Parent.findOne({ children: student._id }).sort({ createdAt: 1 });
+  let user = parent ? await User.findById(parent.user) : null;
+
+  if (parent && !user) {
+    // Orphaned Parent record — its User was deleted separately (e.g. Management removed
+    // the account) without cleaning up the profile. Heal it and treat this as first-time.
+    await parent.deleteOne();
+    parent = null;
+  }
+
+  if (parent && user) {
+    if (!user.isActive) {
+      res.status(403);
+      throw new Error("This account has been deactivated. Please contact the school office for help.");
+    }
+  } else {
+    user = await User.create({
+      name: student.guardian?.name || "Parent",
+      email: `parent-${student.admissionNumber}@parents.internal`.toLowerCase(),
+      phone: student.guardian?.phone,
+      password: crypto.randomBytes(24).toString("hex"), // never used — this account only ever logs in via this endpoint
+      role: ROLES.PARENT,
+      isEmailVerified: true,
+      approvalStatus: APPROVAL_STATUS.APPROVED,
+    });
+    parent = await Parent.create({ user: user._id, children: [student._id] });
+  }
+
+  user.lastLogin = new Date();
+  await user.save();
+
+  const accessToken = generateAccessToken(user);
+  const refreshToken = generateRefreshToken(user);
+  setRefreshTokenCookie(res, refreshToken);
+
+  res.json({ success: true, accessToken, refreshToken, user: user.toSafeObject() });
+});
+
+// @desc    Refresh access token — from the httpOnly cookie (web) or an explicitly
+//          supplied refresh token (mobile, which has no persistent cookie jar)
 // @route   POST /api/auth/refresh
-// @access  Public (requires valid refresh cookie)
+// @access  Public (requires a valid refresh token)
 const refresh = asyncHandler(async (req, res) => {
-  const token = req.cookies?.[REFRESH_COOKIE_NAME];
+  const token = req.cookies?.[REFRESH_COOKIE_NAME] || req.body?.refreshToken;
   if (!token) {
     res.status(401);
     throw new Error("No refresh token provided");
@@ -169,7 +264,7 @@ const refresh = asyncHandler(async (req, res) => {
   }
 
   const accessToken = generateAccessToken(user);
-  res.json({ success: true, accessToken, user: user.toSafeObject() });
+  res.json({ success: true, accessToken, refreshToken: token, user: user.toSafeObject() });
 });
 
 // @desc    Logout — clears refresh cookie and bumps token version to invalidate old tokens
@@ -335,6 +430,7 @@ const updatePassword = asyncHandler(async (req, res) => {
 module.exports = {
   register,
   login,
+  parentDirectLogin,
   refresh,
   logout,
   verifyEmail,
@@ -343,4 +439,5 @@ module.exports = {
   resetPassword,
   getMe,
   updatePassword,
+  findVerifiedChild,
 };

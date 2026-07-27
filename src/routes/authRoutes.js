@@ -3,6 +3,7 @@ const rateLimit = require("express-rate-limit");
 const {
   register,
   login,
+  parentDirectLogin,
   refresh,
   logout,
   verifyEmail,
@@ -26,6 +27,7 @@ const authLimiter = rateLimit({
 
 router.post("/register", authLimiter, register);
 router.post("/login", authLimiter, login);
+router.post("/parent-login", authLimiter, parentDirectLogin);
 router.post("/refresh", refresh);
 router.post("/logout", protect, logout);
 router.get("/verify-email/:token", verifyEmail);

@@ -6,7 +6,7 @@ const noticeSchema = new mongoose.Schema(
     content: { type: String, required: true },
     audience: {
       type: String,
-      enum: ["all", "students", "teachers", "grade"],
+      enum: ["all", "students", "teachers", "parents", "grade"],
       default: "all",
     },
     targetGrade: { type: mongoose.Schema.Types.ObjectId, ref: "Grade" },

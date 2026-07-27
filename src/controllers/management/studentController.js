@@ -7,11 +7,20 @@ const Section = require("../../models/Section");
 const sendEmail = require("../../utils/sendEmail");
 const { ROLES, APPROVAL_STATUS } = require("../../utils/constants");
 const { buildStudentImportTemplate, parseStudentImportFile } = require("../../utils/studentExcel");
+const { generateUniqueSecretKey } = require("../../utils/secretKey");
 
 const populate = [
   { path: "user", select: "name email phone profilePicture isActive" },
   { path: "grade", select: "name academicYear" },
   { path: "section", select: "name" },
+];
+
+// Fuller populate for the single-student detail page — includes fields (verification
+// status, last login, account created date) the list/CSV views don't need.
+const populateDetail = [
+  { path: "user", select: "name email phone profilePicture isActive isEmailVerified lastLogin createdAt" },
+  { path: "grade", select: "name academicYear monthlyFee" },
+  { path: "section", select: "name room capacity" },
 ];
 
 const GUARDIAN_FIELDS = ["name", "phone", "email", "occupation", "cnic"];
@@ -48,6 +57,7 @@ const getStudents = asyncHandler(async (req, res) => {
 
   const [data, total] = await Promise.all([
     Student.find(baseFilter)
+      .select("+secretKey")
       .populate(populate)
       .sort(sort ? sort.split(",").join(" ") : "-createdAt")
       .skip((page - 1) * limit)
@@ -68,7 +78,7 @@ const getStudents = asyncHandler(async (req, res) => {
 // @desc    Get a single student
 // @route   GET /api/management/students/:id
 const getStudent = asyncHandler(async (req, res) => {
-  const student = await Student.findById(req.params.id).populate(populate);
+  const student = await Student.findById(req.params.id).select("+secretKey").populate(populateDetail);
   if (!student) {
     res.status(404);
     throw new Error("Student not found");
@@ -104,9 +114,11 @@ const createStudent = asyncHandler(async (req, res) => {
   });
 
   const admissionNumber = `STU-${Date.now().toString().slice(-8)}`;
+  const secretKey = await generateUniqueSecretKey();
   const student = await Student.create({
     user: user._id,
     admissionNumber,
+    secretKey,
     rollNumber,
     grade: grade || undefined,
     section: section || undefined,
@@ -123,8 +135,8 @@ const createStudent = asyncHandler(async (req, res) => {
     html: `<p>Hi ${name},</p><p>An account has been created for you. Admission number: <b>${admissionNumber}</b>.</p><p>Temporary password: <b>${tempPassword}</b></p><p>Please log in and change your password immediately.</p>`,
   }).catch((err) => console.error("Failed to send student welcome email:", err.message));
 
-  const populated = await Student.findById(student._id).populate(populate);
-  res.status(201).json({ success: true, data: populated, tempPassword });
+  const populated = await Student.findById(student._id).select("+secretKey").populate(populate);
+  res.status(201).json({ success: true, data: populated, tempPassword, secretKey });
 });
 
 // @desc    Update a student's profile fields
@@ -153,7 +165,9 @@ const updateStudent = asyncHandler(async (req, res) => {
   const student = await Student.findByIdAndUpdate(req.params.id, updates, {
     new: true,
     runValidators: true,
-  }).populate(populate);
+  })
+    .select("+secretKey")
+    .populate(populateDetail);
 
   if (!student) {
     res.status(404);
@@ -168,6 +182,20 @@ const updateStudent = asyncHandler(async (req, res) => {
   }
 
   res.json({ success: true, data: student });
+});
+
+// @desc    Assign a fresh parent secret key to a student (first-time backfill, or
+//          reset after a key is lost/compromised)
+// @route   PATCH /api/management/students/:id/secret-key/regenerate
+const regenerateSecretKey = asyncHandler(async (req, res) => {
+  const student = await Student.findById(req.params.id);
+  if (!student) {
+    res.status(404);
+    throw new Error("Student not found");
+  }
+  student.secretKey = await generateUniqueSecretKey();
+  await student.save();
+  res.json({ success: true, secretKey: student.secretKey });
 });
 
 // @desc    Delete a student (and its user account)
@@ -186,7 +214,7 @@ const deleteStudent = asyncHandler(async (req, res) => {
 // @desc    Export all students to CSV
 // @route   GET /api/management/students/export/csv
 const exportStudentsCsv = asyncHandler(async (req, res) => {
-  const students = await Student.find().populate(populate);
+  const students = await Student.find().select("+secretKey").populate(populate);
 
   const header = [
     "Admission Number",
@@ -199,6 +227,7 @@ const exportStudentsCsv = asyncHandler(async (req, res) => {
     "Roll Number",
     "Guardian Name",
     "Guardian Phone",
+    "Parent Secret Key",
   ];
   const escape = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
 
@@ -214,6 +243,7 @@ const exportStudentsCsv = asyncHandler(async (req, res) => {
       s.rollNumber,
       s.guardian?.name,
       s.guardian?.phone,
+      s.secretKey,
     ]
       .map(escape)
       .join(",")
@@ -292,9 +322,11 @@ const importStudents = asyncHandler(async (req, res) => {
       });
 
       const admissionNumber = data.grNumber || `STU-${Date.now().toString().slice(-8)}-${rowNumber}`;
+      const secretKey = await generateUniqueSecretKey();
       const student = await Student.create({
         user: user._id,
         admissionNumber,
+        secretKey,
         rollNumber: data.rollNumber,
         grade: grade?._id,
         section: section?._id,
@@ -310,7 +342,7 @@ const importStudents = asyncHandler(async (req, res) => {
         },
       });
 
-      created.push({ rowNumber, admissionNumber: student.admissionNumber, email: data.email });
+      created.push({ rowNumber, admissionNumber: student.admissionNumber, email: data.email, secretKey });
     } catch (err) {
       failed.push({ rowNumber, reason: err.message });
     }
@@ -330,6 +362,7 @@ module.exports = {
   createStudent,
   updateStudent,
   deleteStudent,
+  regenerateSecretKey,
   exportStudentsCsv,
   downloadImportTemplate,
   importStudents,

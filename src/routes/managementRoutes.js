@@ -41,6 +41,7 @@ router.get("/students", studentCtrl.getStudents);
 router.get("/students/:id", studentCtrl.getStudent);
 router.post("/students", studentCtrl.createStudent);
 router.put("/students/:id", studentCtrl.updateStudent);
+router.patch("/students/:id/secret-key/regenerate", studentCtrl.regenerateSecretKey);
 router.delete("/students/:id", studentCtrl.deleteStudent);
 
 // Teachers
